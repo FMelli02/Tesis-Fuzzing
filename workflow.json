@@ -1,0 +1,324 @@
+{
+  "name": "Fuzzing Automatizado - Tesis",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "23d75f65-3b1f-44e2-9b70-fc043f55fbbe",
+      "name": "Trigger Manual",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-target",
+              "name": "TARGET_URL",
+              "value": "http://dvwa",
+              "type": "string"
+            },
+            {
+              "id": "cfg-zap",
+              "name": "ZAP_URL",
+              "value": "http://zap:8090",
+              "type": "string"
+            },
+            {
+              "id": "cfg-key",
+              "name": "ZAP_API_KEY",
+              "value": "zapkey123",
+              "type": "string"
+            },
+            {
+              "id": "cfg-wordlist",
+              "name": "WORDLIST_PATH",
+              "value": "/wordlists/fuzz_wordlist.txt",
+              "type": "string"
+            },
+            {
+              "id": "cfg-output",
+              "name": "OUTPUT_DIR",
+              "value": "/tmp/fuzzing",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f09bfd2e-8ee6-44bd-b3bb-90f532a3db31",
+      "name": "Configuración",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Configuración').first().json.ZAP_URL }}/JSON/core/action/newSession/",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $('Configuración').first().json.ZAP_API_KEY }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "36e33f0f-e2fd-49f2-bc36-3fcc6a6d55ff",
+      "name": "Limpiar Sesión ZAP",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        448,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const http = require('http');\nconst config = $('Configuración').first().json;\nconst ZAP_URL = config.ZAP_URL;\nconst API_KEY = config.ZAP_API_KEY;\nconst TARGET = config.TARGET_URL;\nconst sleep = (ms) => new Promise(r => setTimeout(r, ms));\n\nfunction zapGet(url) {\n  return new Promise((resolve, reject) => {\n    http.get(url, (res) => {\n      let data = '';\n      res.on('data', chunk => data += chunk);\n      res.on('end', () => { try { resolve(JSON.parse(data)); } catch(e) { reject(e); } });\n    }).on('error', reject);\n  });\n}\n\nconst startData = await zapGet(`${ZAP_URL}/JSON/spider/action/scan/?apikey=${API_KEY}&url=${encodeURIComponent(TARGET)}&maxChildren=10&recurse=true`);\nconst scanId = startData.scan;\nconsole.log(`[ZAP Spider] Iniciado. ID: ${scanId}`);\n\nlet progress = 0;\nwhile (progress < 100) {\n  await sleep(3000);\n  const statusData = await zapGet(`${ZAP_URL}/JSON/spider/view/status/?apikey=${API_KEY}&scanId=${scanId}`);\n  progress = parseInt(statusData.status);\n  console.log(`[ZAP Spider] Progreso: ${progress}%`);\n}\n\nconst urlsData = await zapGet(`${ZAP_URL}/JSON/spider/view/results/?apikey=${API_KEY}&scanId=${scanId}`);\nconst spiderUrls = urlsData.results || [];\nconsole.log(`[ZAP Spider] URLs descubiertas: ${spiderUrls.length}`);\n\nreturn [{ json: { ...config, spiderScanId: scanId, spiderUrls, spiderUrlCount: spiderUrls.length } }];"
+      },
+      "id": "5b64e165-2706-4d12-8be0-0fce2bbaf9a1",
+      "name": "ZAP Spider",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { execSync } = require('child_process');\nconst fs = require('fs');\n\nconst config = $('Configuración').first().json;\nconst prevData = $input.first().json;\nconst TARGET = config.TARGET_URL;\nconst WORDLIST = config.WORDLIST_PATH;\nconst OUTPUT_DIR = config.OUTPUT_DIR;\n\n// Crear directorio de output\ntry { fs.mkdirSync(OUTPUT_DIR, { recursive: true }); } catch(e) {}\n\nconst outputFile = `${OUTPUT_DIR}/ffuf_raw.json`;\ntry { fs.unlinkSync(outputFile); } catch(e) {}\n\nlet ffufResults = [];\nlet ffufSkipped = false;\n\nif (!fs.existsSync(WORDLIST)) {\n  console.log('[FFUF] Wordlist no encontrada, saltando.');\n  ffufSkipped = true;\n} else {\n  try {\n    const cmd = `ffuf -u ${TARGET}/FUZZ -w ${WORDLIST} -e .php,.html,.txt -mc 200,301,302,403 -ic -of json -o ${outputFile} -t 50 -timeout 10`;\n    console.log(`[FFUF] Ejecutando: ${cmd}`);\n    execSync(cmd, { timeout: 300000 });\n\n    if (fs.existsSync(outputFile)) {\n      const raw = JSON.parse(fs.readFileSync(outputFile, 'utf-8'));\n      ffufResults = raw.results || [];\n      console.log(`[FFUF] Rutas encontradas: ${ffufResults.length}`);\n    }\n  } catch(e) {\n    console.log(`[FFUF] Error: ${e.message.substring(0, 200)}`);\n  }\n}\n\nreturn [{\n  json: {\n    ...prevData,\n    ffufResults: ffufResults,\n    ffufCount: ffufResults.length,\n    ffufSkipped: ffufSkipped\n  }\n}];"
+      },
+      "id": "5ff714c8-5c79-4248-badf-e07f5e3fdbc1",
+      "name": "FFUF Fuzzing",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const http = require('http');\nconst config = $('Configuración').first().json;\nconst ZAP_URL = config.ZAP_URL;\nconst API_KEY = config.ZAP_API_KEY;\nconst prevData = $input.first().json;\nconst ffufResults = prevData.ffufResults || [];\n\nfunction zapGet(url) {\n  return new Promise((resolve, reject) => {\n    http.get(url, (res) => {\n      let data = '';\n      res.on('data', chunk => data += chunk);\n      res.on('end', () => { try { resolve(JSON.parse(data)); } catch(e) { resolve({}); } });\n    }).on('error', () => resolve({}));\n  });\n}\n\nlet injected = 0;\nfor (const result of ffufResults) {\n  const url = result.url;\n  if (!url) continue;\n  try {\n    await zapGet(`${ZAP_URL}/JSON/core/action/accessUrl/?apikey=${API_KEY}&url=${encodeURIComponent(url)}`);\n    injected++;\n  } catch(e) {\n    console.log(`[ZAP Inject] Error: ${e.message}`);\n  }\n}\n\nconsole.log(`[ZAP Inject] ${injected}/${ffufResults.length} URLs inyectadas.`);\nreturn [{ json: { ...prevData, ffufInjected: injected } }];"
+      },
+      "id": "e249b8b7-c9c1-4a37-ab05-5969b3faa29d",
+      "name": "Inyectar URLs en ZAP",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1104,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const http = require('http');\nconst config = $('Configuración').first().json;\nconst ZAP_URL = config.ZAP_URL;\nconst API_KEY = config.ZAP_API_KEY;\nconst TARGET = config.TARGET_URL;\nconst prevData = $input.first().json;\nconst sleep = (ms) => new Promise(r => setTimeout(r, ms));\n\nfunction zapGet(url) {\n  return new Promise((resolve, reject) => {\n    http.get(url, (res) => {\n      let data = '';\n      res.on('data', chunk => data += chunk);\n      res.on('end', () => { try { resolve(JSON.parse(data)); } catch(e) { reject(e); } });\n    }).on('error', reject);\n  });\n}\n\nconst startData = await zapGet(`${ZAP_URL}/JSON/ascan/action/scan/?apikey=${API_KEY}&url=${encodeURIComponent(TARGET)}&recurse=true&inScopeOnly=false`);\nconst scanId = startData.scan;\nconsole.log(`[ZAP Active Scan] Iniciado. ID: ${scanId}`);\n\nlet progress = 0;\nwhile (progress < 100) {\n  await sleep(5000);\n  const statusData = await zapGet(`${ZAP_URL}/JSON/ascan/view/status/?apikey=${API_KEY}&scanId=${scanId}`);\n  progress = parseInt(statusData.status);\n  console.log(`[ZAP Active Scan] Progreso: ${progress}%`);\n}\n\nconst alertsData = await zapGet(`${ZAP_URL}/JSON/core/view/alerts/?apikey=${API_KEY}&baseurl=${encodeURIComponent(TARGET)}`);\nconst zapAlerts = alertsData.alerts || [];\nconsole.log(`[ZAP Active Scan] Alertas: ${zapAlerts.length}`);\n\nreturn [{ json: { ...prevData, activeScanId: scanId, zapAlerts, zapAlertCount: zapAlerts.length } }];"
+      },
+      "id": "ce438462-5535-4a5a-95f5-6822239fc786",
+      "name": "ZAP Active Scan",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1328,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { exec } = require('child_process');\nconst prevData = $input.first().json;\n\nfunction runCommand(cmd) {\n  return new Promise((resolve) => {\n    exec(cmd, { timeout: 60000 }, (error, stdout, stderr) => {\n      resolve(stdout + stderr);\n    });\n  });\n}\n\nconst allUrls = [\n  ...(prevData.spiderUrls || []),\n  ...(prevData.ffufResults || []).map(r => r.url || '')\n].filter(Boolean);\n\nconst urlsConParametros = [...new Set(allUrls)].filter(url =>\n  typeof url === 'string' && (url.includes('?') || url.endsWith('.php'))\n);\n\nconsole.log(`[SQLMap] ${urlsConParametros.length} URLs candidatas.`);\n\nconst sqlmapResults = [];\nconst limit = Math.min(urlsConParametros.length, 5);\n\nfor (let i = 0; i < limit; i++) {\n  const url = urlsConParametros[i];\n  console.log(`[SQLMap] Testeando: ${url}`);\n  const output = await runCommand(\n    `sqlmap -u \"${url}\" --batch --random-agent --level=1 --risk=1 --timeout=30 2>&1`\n  );\n  const vulnerable = output.includes('is vulnerable') || output.includes('Parameter:');\n  console.log(`[SQLMap] ${url} -> ${vulnerable ? 'VULNERABLE' : 'OK'}`);\n  sqlmapResults.push({\n    url,\n    vulnerable,\n    details: vulnerable ? output.substring(0, 500) : null\n  });\n}\n\nreturn [{\n  json: {\n    ...prevData,\n    sqlmapResults,\n    sqlmapVulnerableCount: sqlmapResults.filter(r => r.vulnerable).length\n  }\n}];"
+      },
+      "id": "1267ff92-2d0c-4a22-aeef-0ac8ada42168",
+      "name": "SQLMap",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1552,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst config = $('Configuración').first().json;\n\nconst severityMap = {\n  'High': 'critical',\n  'Medium': 'high',\n  'Low': 'medium',\n  'Informational': 'low'\n};\n\nconst vulnerabilities = [];\n\n// Procesar alertas de ZAP\nfor (const alert of (data.zapAlerts || [])) {\n  vulnerabilities.push({\n    source: 'OWASP ZAP',\n    type: alert.alert,\n    severity: severityMap[alert.risk] || 'low',\n    url: alert.url,\n    description: (alert.desc || '').substring(0, 500),\n    solution: (alert.solution || '').substring(0, 500),\n    cweid: alert.cweid || null,\n    evidence: alert.evidence ? alert.evidence.substring(0, 200) : null\n  });\n}\n\n// Procesar SQLMap\nfor (const result of (data.sqlmapResults || [])) {\n  if (result.vulnerable) {\n    vulnerabilities.push({\n      source: 'SQLMap',\n      type: 'SQL Injection',\n      severity: 'critical',\n      url: result.url,\n      description: 'SQL Injection detectado por SQLMap',\n      solution: 'Usar consultas parametrizadas o prepared statements',\n      cweid: '89',\n      evidence: result.details ? result.details.substring(0, 200) : null\n    });\n  }\n}\n\n// Procesar FFUF (recursos protegidos)\nfor (const result of (data.ffufResults || [])) {\n  if (result.status === 403 || result.status === 401) {\n    vulnerabilities.push({\n      source: 'ffuf',\n      type: 'Recurso con Acceso Restringido',\n      severity: 'low',\n      url: result.url,\n      description: `Recurso encontrado con HTTP ${result.status}`,\n      solution: 'Verificar y ajustar controles de acceso',\n      cweid: null,\n      evidence: null\n    });\n  }\n}\n\nconst stats = {\n  total: vulnerabilities.length,\n  critical: vulnerabilities.filter(v => v.severity === 'critical').length,\n  high: vulnerabilities.filter(v => v.severity === 'high').length,\n  medium: vulnerabilities.filter(v => v.severity === 'medium').length,\n  low: vulnerabilities.filter(v => v.severity === 'low').length\n};\n\nconsole.log(`[Consolidar] Total vulnerabilidades: ${stats.total} (C:${stats.critical} A:${stats.high} M:${stats.medium} B:${stats.low})`);\n\nreturn [{\n  json: {\n    target: config.TARGET_URL,\n    scanDate: new Date().toISOString(),\n    stats: stats,\n    vulnerabilities: vulnerabilities,\n    spiderUrlCount: data.spiderUrlCount || 0,\n    ffufCount: data.ffufCount || 0,\n    zapAlertCount: data.zapAlertCount || 0,\n    sqlmapVulnerableCount: data.sqlmapVulnerableCount || 0\n  }\n}];"
+      },
+      "id": "f5871582-3e76-46a4-9e8c-ad9c917fc7fc",
+      "name": "Consolidar Resultados",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO scans (target_url, scan_date, total_vulnerabilities, critical_count, high_count, medium_count, low_count)\nVALUES (\n  '{{ $json.target }}',\n  '{{ $json.scanDate }}',\n  {{ $json.stats.total }},\n  {{ $json.stats.critical }},\n  {{ $json.stats.high }},\n  {{ $json.stats.medium }},\n  {{ $json.stats.low }}\n) RETURNING id;",
+        "options": {}
+      },
+      "id": "0d3c8ec0-6672-4de0-a152-a04c51d3881d",
+      "name": "Guardar en PostgreSQL",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1984,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "jcEI3pcXY8nWGH2B",
+          "name": "PostgreSQL Tesis"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $('Consolidar Resultados').first().json;\nconst { stats, vulnerabilities, target, scanDate, spiderUrlCount, ffufCount, zapAlertCount, sqlmapVulnerableCount } = data;\n\nconst fecha = new Date(scanDate).toLocaleString('es-AR');\n\nconst seccionCriticas = vulnerabilities\n  .filter(v => v.severity === 'critical')\n  .map((v, i) => [\n    `### ${i+1}. ${v.type}`,\n    `**URL:** ${v.url}`,\n    `**Fuente:** ${v.source}`,\n    `**CWE:** ${v.cweid || 'N/A'}`,\n    `**Descripción:** ${v.description}`,\n    `**Solución:** ${v.solution}`,\n    v.evidence ? `**Evidencia:** \\`${v.evidence}\\`` : '',\n    '---'\n  ].filter(Boolean).join('\\n'))\n  .join('\\n\\n') || '*Sin vulnerabilidades críticas.*';\n\nconst seccionAltas = vulnerabilities\n  .filter(v => v.severity === 'high')\n  .slice(0, 5)\n  .map((v, i) => [\n    `### ${i+1}. ${v.type}`,\n    `**URL:** ${v.url}`,\n    `**Descripción:** ${v.description}`,\n    '---'\n  ].join('\\n'))\n  .join('\\n\\n') || '*Sin vulnerabilidades altas.*';\n\nconst reporte = [\n  '# Reporte de Fuzzing Automatizado',\n  '',\n  `**Fecha:** ${fecha}`,\n  `**Target:** ${target}`,\n  `**Total Vulnerabilidades:** ${stats.total}`,\n  '',\n  '---',\n  '',\n  '## Resumen Ejecutivo',\n  '',\n  '| Severidad | Cantidad |',\n  '|-----------|----------|',\n  `| Crítica   | ${stats.critical} |`,\n  `| Alta      | ${stats.high} |`,\n  `| Media     | ${stats.medium} |`,\n  `| Baja      | ${stats.low} |`,\n  '',\n  '---',\n  '',\n  '## Vulnerabilidades Críticas',\n  '',\n  seccionCriticas,\n  '',\n  '## Vulnerabilidades Altas',\n  '',\n  seccionAltas,\n  '',\n  '---',\n  '',\n  '## Estadísticas del Escaneo',\n  '',\n  `- URLs descubiertas por ZAP Spider: ${spiderUrlCount}`,\n  `- Rutas descubiertas por ffuf: ${ffufCount}`,\n  `- Alertas generadas por ZAP: ${zapAlertCount}`,\n  `- URLs vulnerables a SQL Injection: ${sqlmapVulnerableCount}`,\n  '',\n  '---',\n  '',\n  '*Reporte generado automáticamente — OWASP ZAP + ffuf + SQLMap orquestados por n8n*'\n].join('\\n');\n\nconsole.log('[Reporte] Generado exitosamente.');\n\nreturn [{\n  json: {\n    reporte: reporte,\n    stats: stats,\n    target: target,\n    scanDate: scanDate\n  }\n}];"
+      },
+      "id": "67857a27-40e6-49a0-a5a6-9d4e243dea30",
+      "name": "Generar Reporte",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2208,
+        0
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Trigger Manual": {
+      "main": [
+        [
+          {
+            "node": "Configuración",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Configuración": {
+      "main": [
+        [
+          {
+            "node": "Limpiar Sesión ZAP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Limpiar Sesión ZAP": {
+      "main": [
+        [
+          {
+            "node": "ZAP Spider",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ZAP Spider": {
+      "main": [
+        [
+          {
+            "node": "FFUF Fuzzing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "FFUF Fuzzing": {
+      "main": [
+        [
+          {
+            "node": "Inyectar URLs en ZAP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Inyectar URLs en ZAP": {
+      "main": [
+        [
+          {
+            "node": "ZAP Active Scan",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ZAP Active Scan": {
+      "main": [
+        [
+          {
+            "node": "SQLMap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SQLMap": {
+      "main": [
+        [
+          {
+            "node": "Consolidar Resultados",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consolidar Resultados": {
+      "main": [
+        [
+          {
+            "node": "Guardar en PostgreSQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardar en PostgreSQL": {
+      "main": [
+        [
+          {
+            "node": "Generar Reporte",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "2973b322-972a-4e40-b403-a89f760294e2",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "d52525c04e6ad57e717be5dabb304b935c7fe58e3aa3c6f19dcfd83d4310e4f7"
+  },
+  "id": "5gNz0mc1UNp3gbp3",
+  "tags": []
+}
