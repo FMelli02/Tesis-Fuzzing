@@ -12,9 +12,6 @@ services:
       - N8N_HOST=localhost
       - N8N_PORT=5678
       - N8N_PROTOCOL=http
-      - N8N_RUNNERS_ENABLED=false
-      - N8N_RUNNERS_TASK_TIMEOUT=1800
-      - N8N_RUNNERS_HEARTBEAT_INTERVAL=30
       - WEBHOOK_URL=http://localhost:5678/
       - GENERIC_TIMEZONE=America/Argentina/Mendoza
       - TZ=America/Argentina/Mendoza
@@ -26,6 +23,9 @@ services:
       - DB_POSTGRESDB_PASSWORD=n8npassword
       - NODE_FUNCTION_ALLOW_EXTERNAL=axios
       - NODE_FUNCTION_ALLOW_BUILTIN=*
+      - N8N_RUNNERS_ENABLED=false
+      - N8N_RUNNERS_TASK_TIMEOUT=1800
+      - N8N_RUNNERS_HEARTBEAT_INTERVAL=30
     volumes:
       - n8n_data:/home/node/.n8n
       - ./wordlists:/wordlists:ro
@@ -62,7 +62,32 @@ services:
     restart: unless-stopped
     ports:
       - "8090:8090"
-    command: zap.sh -daemon -host 0.0.0.0 -port 8090 -config api.key=zapkey123 -config api.addrs.addr.name=.* -config api.addrs.addr.regex=true
+    command: >
+      zap.sh -daemon -host 0.0.0.0 -port 8090
+      -config api.key=zapkey123
+      -config api.addrs.addr.name=.*
+      -config api.addrs.addr.regex=true
+    networks:
+      - fuzzing-net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: frontend
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_NAME=n8n
+      - DB_USER=n8n
+      - DB_PASS=n8npassword
+      - N8N_WEBHOOK_URL=http://n8n:5678/webhook/start-scan
+    depends_on:
+      - postgres
+      - n8n
     networks:
       - fuzzing-net
 

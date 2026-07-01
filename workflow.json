@@ -2,15 +2,21 @@
   "name": "Fuzzing Automatizado - Tesis",
   "nodes": [
     {
-      "parameters": {},
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "start-scan",
+        "responseMode": "onReceived",
+        "options": {}
+      },
       "id": "23d75f65-3b1f-44e2-9b70-fc043f55fbbe",
-      "name": "Trigger Manual",
-      "type": "n8n-nodes-base.manualTrigger",
-      "typeVersion": 1,
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
       "position": [
         0,
         0
-      ]
+      ],
+      "webhookId": "fuzzing-tesis-start-scan"
     },
     {
       "parameters": {
@@ -19,7 +25,7 @@
             {
               "id": "cfg-target",
               "name": "TARGET_URL",
-              "value": "http://dvwa",
+              "value": "={{ $json.body?.targetUrl ?? 'http://dvwa' }}",
               "type": "string"
             },
             {
@@ -183,6 +189,40 @@
     },
     {
       "parameters": {
+        "jsCode": "const input = $input.first().json;\nconst scanId = Array.isArray(input) ? input[0]?.id : (input.id ?? null);\n\nconst consolidado = $('Consolidar Resultados').first().json;\nconst rawVulns = consolidado.vulnerabilities || [];\n\nif (!scanId || rawVulns.length === 0) {\n  console.log('[Preparar SQL] Sin vulnerabilidades o sin scanId, saltando.');\n  return [{ json: { sql: 'SELECT 1 -- no vulnerabilities', count: 0 } }];\n}\n\nconst normSeverity = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', informational: 'Info', info: 'Info' };\nconst normSource = { 'OWASP ZAP': 'ZAP', 'ZAP': 'ZAP', 'ffuf': 'ffuf', 'SQLMap': 'SQLMap' };\n\nfunction esc(s) {\n  if (s == null || s === '') return 'NULL';\n  return `'${String(s).replace(/'/g, \"''\").substring(0, 2000)}'`;\n}\n\nconst values = rawVulns.map(v => {\n  const sev = normSeverity[(v.severity || '').toLowerCase()] || 'Info';\n  const src = normSource[v.source] || v.source || 'Unknown';\n  return `(${scanId}, ${esc(src)}, ${esc(v.type)}, ${esc(sev)}, ${esc(v.url)}, ${esc(v.description)}, ${esc(v.solution)}, ${esc(v.cweid)}, ${esc(v.evidence)})`;\n}).join(',\\n');\n\nconst sql = `INSERT INTO vulnerabilities (scan_id, source, type, severity, url, description, solution, cweid, evidence) VALUES\\n${values}`;\n\nconsole.log(`[Preparar SQL] ${rawVulns.length} vulnerabilidades listas para insertar. scanId: ${scanId}`);\n\nreturn [{ json: { sql, count: rawVulns.length } }];"
+      },
+      "id": "prep-vuln-sql-node-001",
+      "name": "Preparar SQL Vulnerabilidades",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2208,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}",
+        "options": {}
+      },
+      "id": "insert-vuln-node-001",
+      "name": "Insertar Vulnerabilidades",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2432,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "jcEI3pcXY8nWGH2B",
+          "name": "PostgreSQL Tesis"
+        }
+      }
+    },
+    {
+      "parameters": {
         "jsCode": "const data = $('Consolidar Resultados').first().json;\nconst { stats, vulnerabilities, target, scanDate, spiderUrlCount, ffufCount, zapAlertCount, sqlmapVulnerableCount } = data;\n\nconst fecha = new Date(scanDate).toLocaleString('es-AR');\n\nconst seccionCriticas = vulnerabilities\n  .filter(v => v.severity === 'critical')\n  .map((v, i) => [\n    `### ${i+1}. ${v.type}`,\n    `**URL:** ${v.url}`,\n    `**Fuente:** ${v.source}`,\n    `**CWE:** ${v.cweid || 'N/A'}`,\n    `**Descripción:** ${v.description}`,\n    `**Solución:** ${v.solution}`,\n    v.evidence ? `**Evidencia:** \\`${v.evidence}\\`` : '',\n    '---'\n  ].filter(Boolean).join('\\n'))\n  .join('\\n\\n') || '*Sin vulnerabilidades críticas.*';\n\nconst seccionAltas = vulnerabilities\n  .filter(v => v.severity === 'high')\n  .slice(0, 5)\n  .map((v, i) => [\n    `### ${i+1}. ${v.type}`,\n    `**URL:** ${v.url}`,\n    `**Descripción:** ${v.description}`,\n    '---'\n  ].join('\\n'))\n  .join('\\n\\n') || '*Sin vulnerabilidades altas.*';\n\nconst reporte = [\n  '# Reporte de Fuzzing Automatizado',\n  '',\n  `**Fecha:** ${fecha}`,\n  `**Target:** ${target}`,\n  `**Total Vulnerabilidades:** ${stats.total}`,\n  '',\n  '---',\n  '',\n  '## Resumen Ejecutivo',\n  '',\n  '| Severidad | Cantidad |',\n  '|-----------|----------|',\n  `| Crítica   | ${stats.critical} |`,\n  `| Alta      | ${stats.high} |`,\n  `| Media     | ${stats.medium} |`,\n  `| Baja      | ${stats.low} |`,\n  '',\n  '---',\n  '',\n  '## Vulnerabilidades Críticas',\n  '',\n  seccionCriticas,\n  '',\n  '## Vulnerabilidades Altas',\n  '',\n  seccionAltas,\n  '',\n  '---',\n  '',\n  '## Estadísticas del Escaneo',\n  '',\n  `- URLs descubiertas por ZAP Spider: ${spiderUrlCount}`,\n  `- Rutas descubiertas por ffuf: ${ffufCount}`,\n  `- Alertas generadas por ZAP: ${zapAlertCount}`,\n  `- URLs vulnerables a SQL Injection: ${sqlmapVulnerableCount}`,\n  '',\n  '---',\n  '',\n  '*Reporte generado automáticamente — OWASP ZAP + ffuf + SQLMap orquestados por n8n*'\n].join('\\n');\n\nconsole.log('[Reporte] Generado exitosamente.');\n\nreturn [{\n  json: {\n    reporte: reporte,\n    stats: stats,\n    target: target,\n    scanDate: scanDate\n  }\n}];"
       },
       "id": "67857a27-40e6-49a0-a5a6-9d4e243dea30",
@@ -197,7 +237,7 @@
   ],
   "pinData": {},
   "connections": {
-    "Trigger Manual": {
+    "Webhook": {
       "main": [
         [
           {
@@ -297,6 +337,28 @@
       ]
     },
     "Guardar en PostgreSQL": {
+      "main": [
+        [
+          {
+            "node": "Preparar SQL Vulnerabilidades",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar SQL Vulnerabilidades": {
+      "main": [
+        [
+          {
+            "node": "Insertar Vulnerabilidades",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insertar Vulnerabilidades": {
       "main": [
         [
           {
